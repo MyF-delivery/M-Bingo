@@ -1493,7 +1493,7 @@ setInterval(async () => {
         `SELECT id, state FROM rooms WHERE state IN ('SELECTING', 'PLAYING') LIMIT 1`
       );
 
-      if (existingRooms.rows.length === 0) {
+            if (existingRooms.rows.length === 0) {
         try {
           await pool.query(
             `INSERT INTO rooms (stake, state, status, countdown_seconds, created_at, min_players)
@@ -1503,9 +1503,9 @@ setInterval(async () => {
           console.log('🤖 Auto-created a new AI room at 10 Birr stake');
         } catch (e) { console.error('Auto-create AI room error:', e.message); }
       } else {
-        // If a room is PLAYING, do NOT add AI players to it (they wait for next round)
+        // ⭐ SAFE FIX: Only access activeRoom if it actually exists
         const activeRoom = existingRooms.rows[0];
-        if (activeRoom.state === 'SELECTING') {
+        if (activeRoom && activeRoom.state === 'SELECTING') {
           const selectingRooms = await pool.query(
             `SELECT r.id, r.state, r.countdown_seconds, r.created_at, r.min_players, r.stake,
                     r.game_number, r.called_numbers, r.prize_pool,
@@ -1533,7 +1533,6 @@ setInterval(async () => {
           }
         }
       }
-    }
 
     // One-shot query to fetch every selecting room WITH players
     const rooms = await pool.query(`
