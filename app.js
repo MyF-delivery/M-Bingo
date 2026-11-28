@@ -43,8 +43,6 @@ app.use('/api/', limiter);
 
 // ============================================================
 // FIX (Bug D): Ensure admin_settings table exists at boot.
-// Previously only bot.js created it — on a fresh DB the very
-// first getAISettings()/isWithdrawalsPaused() call crashed.
 // ============================================================
 (async () => {
   try {
@@ -100,9 +98,7 @@ async function isAdmin(userId) {
 
 // ============================================================
 // FIX (Bug A): requireAdmin MUST return a real DB row whose
-// `id` is a UUID. If the request used only the Telegram ID
-// (e.g. bot started before DB had the admin row), we create
-// or promote the admin row and attach the real UUID.
+// `id` is a UUID.
 // ============================================================
 async function requireAdmin(req, res, next) {
   try {
@@ -111,8 +107,6 @@ async function requireAdmin(req, res, next) {
 
     const adminUser = await findUser(adminId);
 
-    // Case 1: no row found, and caller used the configured Telegram ID.
-    // Auto-create/promote so first-click actions always succeed.
     if (!adminUser && String(adminId) === String(config.ADMIN_TELEGRAM_ID)) {
       const inserted = await pool.query(
         `INSERT INTO users (telegram_id, username, first_name, balance, is_admin, last_login)
@@ -127,7 +121,6 @@ async function requireAdmin(req, res, next) {
 
     if (!adminUser) return res.status(403).json({ error: 'Unauthorized' });
 
-    // Case 2: row exists but is_admin is false → promote it.
     if (adminUser.is_admin !== true) {
       if (String(adminUser.telegram_id) !== String(config.ADMIN_TELEGRAM_ID)) {
         return res.status(403).json({ error: 'Unauthorized' });
@@ -136,7 +129,6 @@ async function requireAdmin(req, res, next) {
       adminUser.is_admin = true;
     }
 
-    // `adminUser.id` is guaranteed to be a real UUID here.
     req.admin = adminUser;
     next();
   } catch (e) {
@@ -166,10 +158,6 @@ function verifyTelegramWebAppInitData(initData) {
     const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
     const calculated = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
 
-    // ============================================================
-    // FIX (Bug L): timingSafeEqual throws on length mismatch.
-    // Guard with explicit length check before comparison.
-    // ============================================================
     const a = Buffer.from(calculated, 'hex');
     const b = Buffer.from(hash, 'hex');
     const valid = a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -186,8 +174,7 @@ function safeNumber(n) {
 }
 
 // ============================================================
-// FIX (Bug H): clamp selection timer to [0, totalSec] so clock
-// skew or a stale created_at can never freeze a room forever.
+// FIX (Bug H): clamp selection timer
 // ============================================================
 function computeSelectionTimeLeft(snapshot) {
   if (!snapshot || snapshot.state !== 'SELECTING') return 0;
@@ -206,11 +193,6 @@ async function isWithdrawalsPaused() {
 }
 
 // ---------- AI SETTINGS & LOGIC ----------
-// ============================================================
-// FIX (Bug E): cache AI settings for 5s. Previously the 1s
-// auto-loop fired a DB query every tick, which could saturate
-// Postgres connections under load.
-// ============================================================
 let _aiSettingsCache = null;
 let _aiSettingsCachedAt = 0;
 async function getAISettings() {
@@ -912,7 +894,6 @@ app.get('/api/users/:userId', async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-// ⭐ Robust phone lookup that ignores +251, 251, or 0
 app.get('/api/users/by-phone/:phone', async (req, res) => {
   try {
     const rawPhone = req.params.phone.replace(/[^0-9]/g, '');
@@ -1389,10 +1370,6 @@ app.get('/api/admin/ai/settings', requireAdmin, async (req, res) => {
   res.json(settings);
 });
 
-// ============================================================
-// FIX (Bug E): clear the AI settings cache on write so the
-// cache invalidation is deterministic.
-// ============================================================
 app.post('/api/admin/ai/settings', requireAdmin, async (req, res) => {
   const { enabled, cards, maxPerRoom } = req.body;
   try {
@@ -1414,12 +1391,6 @@ app.get('/api/admin/ai/players', requireAdmin, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// ============================================================
-// FIX (Bug B): resolve aiUserId -> real UUID before calling
-// wallet.adminAdjustBalance. Also verify the target is an AI
-// user. This eliminates the "No AI agent found" symptom where
-// the first click failed and the second succeeded.
-// ============================================================
 app.post('/api/admin/ai/balance', requireAdmin, async (req, res) => {
   const { aiUserId, amount } = req.body;
   try {
@@ -1511,20 +1482,15 @@ function logAutoLoop(roomId, msg) {
   console.log(`[auto-loop] room=${roomId} ${msg}`);
 }
 
-// ============================================================
-// FIX (Bug F): the previous loop did an N+1 roomSnapshot() for
-// every selecting room every second. We now fetch all selecting
-// rooms (with players) in one query and reuse the result.
-// ============================================================
 setInterval(async () => {
   try {
     const aiSettings = await getAISettings();
     if (aiSettings.enabled && aiSettings.maxPerRoom > 0) {
 
-      // ⭐ BUG FIX: Check if ANY room exists that is not ENDED
-      // This prevents multiple rooms from being created.
+      // ⭐ STRICT LOCK: Check if ANY room is actively SELECTING or PLAYING
+      // This prevents multiple active games and stops multiple rooms being created.
       const existingRooms = await pool.query(
-        `SELECT id FROM rooms WHERE state != 'ENDED' LIMIT 1`
+        `SELECT id, state FROM rooms WHERE state IN ('SELECTING', 'PLAYING') LIMIT 1`
       );
 
       if (existingRooms.rows.length === 0) {
@@ -1536,30 +1502,34 @@ setInterval(async () => {
           );
           console.log('🤖 Auto-created a new AI room at 10 Birr stake');
         } catch (e) { console.error('Auto-create AI room error:', e.message); }
-      }
+      } else {
+        // If a room is PLAYING, do NOT add AI players to it (they wait for next round)
+        const activeRoom = existingRooms.rows[0];
+        if (activeRoom.state === 'SELECTING') {
+          const selectingRooms = await pool.query(
+            `SELECT r.id, r.state, r.countdown_seconds, r.created_at, r.min_players, r.stake,
+                    r.game_number, r.called_numbers, r.prize_pool,
+                    COALESCE(jsonb_agg(jsonb_build_object(
+                      'user_id', rp.user_id, 'cards', rp.cards,
+                      'is_winner', rp.is_winner, 'is_ai', u.is_ai,
+                      'first_name', u.first_name, 'last_name', u.last_name
+                    )) FILTER (WHERE rp.user_id IS NOT NULL), '[]'::jsonb) AS players
+             FROM rooms r
+             LEFT JOIN room_players rp ON rp.room_id = r.id AND rp.left_at IS NULL
+             LEFT JOIN users u ON u.id = rp.user_id
+             WHERE r.state = 'SELECTING' AND r.stake = 10
+             GROUP BY r.id`
+          );
+          for (const snap of selectingRooms.rows) {
+            const currentAICount = (snap.players || []).filter(p => p.is_ai === true).length;
+            const neededAICount = Math.max(0, aiSettings.maxPerRoom - currentAICount);
 
-      const selectingRooms = await pool.query(
-        `SELECT r.id, r.state, r.countdown_seconds, r.created_at, r.min_players, r.stake,
-                r.game_number, r.called_numbers, r.prize_pool,
-                COALESCE(jsonb_agg(jsonb_build_object(
-                  'user_id', rp.user_id, 'cards', rp.cards,
-                  'is_winner', rp.is_winner, 'is_ai', u.is_ai,
-                  'first_name', u.first_name, 'last_name', u.last_name
-                )) FILTER (WHERE rp.user_id IS NOT NULL), '[]'::jsonb) AS players
-         FROM rooms r
-         LEFT JOIN room_players rp ON rp.room_id = r.id AND rp.left_at IS NULL
-         LEFT JOIN users u ON u.id = rp.user_id
-         WHERE r.state = 'SELECTING' AND r.stake = 10
-         GROUP BY r.id`
-      );
-      for (const snap of selectingRooms.rows) {
-        const currentAICount = (snap.players || []).filter(p => p.is_ai === true).length;
-        const neededAICount = Math.max(0, aiSettings.maxPerRoom - currentAICount);
-
-        if (neededAICount > 0) {
-          const added = await addAIPlayersToRoom(snap.id, neededAICount);
-          if (added > 0) {
-            logAutoLoop(snap.id, `pre-filled ${added} AI player(s)`);
+            if (neededAICount > 0) {
+              const added = await addAIPlayersToRoom(snap.id, neededAICount);
+              if (added > 0) {
+                logAutoLoop(snap.id, `pre-filled ${added} AI player(s)`);
+              }
+            }
           }
         }
       }
@@ -1674,7 +1644,6 @@ wss.on('connection', (ws) => {
             });
           }
           
-          // ⭐ THIS MUST BE ON ONE SINGLE LINE
           await broadcastLobbyData(); 
           
           break;
@@ -1691,30 +1660,26 @@ wss.on('connection', (ws) => {
           try {
             await client.query('BEGIN');
 
-            // ⭐ UPDATED RULE: Check if ANY room is currently PLAYING or SELECTING
-            // This ensures everyone is forced into the SAME single room.
-            const activeRoom = await client.query(
-              `SELECT id, state FROM rooms WHERE state IN ('PLAYING', 'SELECTING') LIMIT 1`
+            // ⭐ STRICT LOCK: Check if ANY game is currently PLAYING
+            const playingRoom = await client.query(
+              `SELECT id, called_numbers FROM rooms WHERE state = 'PLAYING' LIMIT 1`
             );
 
-            if (activeRoom.rows.length > 0) {
-              const room = activeRoom.rows[0];
-              if (room.state === 'PLAYING') {
-                await client.query('ROLLBACK');
-                return sendError(ws, '⏳ A game is currently in progress. Please wait for it to finish before joining the next one.');
-              }
-              // If it's SELECTING, we let them join that specific room.
-              // The code below already handles this by querying for state IN ('WAITING','SELECTING').
+            if (playingRoom.rows.length > 0) {
+              await client.query('ROLLBACK');
+              // Send the message to the frontend and tell them the game state so they can watch numbers
+              return sendError(ws, '⏳ A game is currently in progress. Please wait until this game ends.');
             }
 
-            // The rest of your existing code remains the same:
+            // If no game is playing, find the SELECTING room
             const roomResult = await client.query(
-              `SELECT * FROM rooms WHERE stake = $1 AND state IN ('WAITING','SELECTING') ORDER BY created_at LIMIT 1 FOR UPDATE`,
+              `SELECT * FROM rooms WHERE stake = $1 AND state = 'SELECTING' ORDER BY created_at LIMIT 1 FOR UPDATE`,
               [stake]
             );
             let room;
-            if (roomResult.rows.length) room = roomResult.rows[0];
-            else {
+            if (roomResult.rows.length) {
+              room = roomResult.rows[0];
+            } else {
               const newRoom = await client.query(
                 `INSERT INTO rooms (stake, state, status, countdown_seconds, created_at)
                  VALUES ($1, 'SELECTING', 'SELECTING', $2, CURRENT_TIMESTAMP) RETURNING *`,
@@ -1722,6 +1687,7 @@ wss.on('connection', (ws) => {
               );
               room = newRoom.rows[0];
             }
+
             const joined = await client.query(
               `SELECT id FROM room_players WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL FOR UPDATE`,
               [room.id, user.id]
@@ -1732,6 +1698,7 @@ wss.on('connection', (ws) => {
                 [room.id, user.id]
               );
             }
+            
             await client.query(`UPDATE rooms SET status = 'SELECTING', state = 'SELECTING' WHERE id = $1`, [room.id]);
 
             const snapNow = await roomSnapshot(room.id);
