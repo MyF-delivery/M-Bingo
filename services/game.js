@@ -23,19 +23,22 @@ let broadcastToRoom = () => {};
  * Returns the room row.
  */
 async function findOrCreateRoom(client, userId, stake) {
-    // ⭐ BLOCK if a game is playing
+    // ⭐ STRICT GLOBAL LOCK: Block if ANY game is currently PLAYING
     const playing = await client.query(
         `SELECT id FROM rooms WHERE state = 'PLAYING' LIMIT 1`
     );
     if (playing.rows.length > 0) {
-        throw new Error('⏳ A game is currently in progress. Please wait.');
+        throw new Error('⏳ A game is currently in progress. Please wait until this game ends.');
     }
 
     const existing = await client.query(
-        `SELECT * FROM rooms WHERE stake = $1 AND state = 'SELECTING' ORDER BY created_at ASC LIMIT 1 FOR UPDATE`,
+        `SELECT * FROM rooms
+         WHERE stake = $1 AND state = 'SELECTING'
+         ORDER BY created_at ASC
+         LIMIT 1
+         FOR UPDATE`,
         [stake]
     );
-    // ... rest of the function
     if (existing.rows.length) return existing.rows[0];
 
     const created = await client.query(
@@ -45,9 +48,6 @@ async function findOrCreateRoom(client, userId, stake) {
         [stake, Number(process.env.BINGO_SELECTION_SECONDS || 60)]
     );
 
-    // Schedule the selection timeout for the newly-created room.
-    // Previously this was omitted, so a newly-created room would
-    // only advance via the external auto-loop, never via its own timer.
     const newRoom = created.rows[0];
     scheduleSelectionTimeout(newRoom.id, Number(newRoom.countdown_seconds || 60));
     return newRoom;
@@ -73,7 +73,13 @@ function scheduleSelectionTimeout(roomId, seconds) {
             const withCards = players.rows.filter(p => Array.isArray(p.cards) && p.cards.length > 0);
 
             if (withCards.length >= 2) {
-                await startGame(roomId);
+                // ⭐ SAFETY CHECK: Ensure no other game started while this timer was waiting
+                const playing = await pool.query(`SELECT id FROM rooms WHERE state = 'PLAYING' LIMIT 1`);
+                if (playing.rows.length === 0) {
+                    await startGame(roomId);
+                } else {
+                    console.log(`⏭ Timer fired for room ${roomId} but another game is PLAYING. Aborting start.`);
+                }
             } else {
                 await pool.query(
                     `UPDATE room_players SET cards = '[]'::jsonb WHERE room_id = $1`,
@@ -342,12 +348,6 @@ async function endGame(roomId, winners) {
 // ------------------------------------------------------------
 // NUMBER CALLER + BINGO DETECTION
 // ------------------------------------------------------------
-// ============================================================
-// FIX (Bug G1): the caller now reads called_numbers from the DB
-// on every tick instead of a local array. This makes restart /
-// resumeActiveGames safe and prevents duplicate-number bugs
-// after a Render cold start.
-// ============================================================
 
 function startNumberCaller(roomId) {
     stopNumberCaller(roomId);
@@ -375,7 +375,6 @@ function startNumberCaller(roomId) {
                     calledNumbers
                 });
                 await endGame(roomId, []);
-                // Reset after 10s celebration — mirrors the winner branch.
                 setTimeout(() => resetRoomAfterGame(roomId), 10000);
                 return;
             }
@@ -454,11 +453,6 @@ function startNumberCaller(roomId) {
     roomTimers.set(roomId, t);
 }
 
-// ============================================================
-// FIX (Bug G2): the reset branch now consistently re-schedules
-// the selection timeout, matching what startGame does. The
-// inlined reset code was previously duplicated in two places.
-// ============================================================
 async function resetRoomAfterGame(roomId) {
     try {
         await pool.query(
