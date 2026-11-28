@@ -2,13 +2,6 @@
 // M-BINGO TELEGRAM BOT — MERGED WITH AI AGENT
 // Single service · single bot token · single poller
 // ============================================================
-// Player commands + admin panel (from bot.js)
-// PLUS: AI withdrawal review, daily report, auto-pause,
-//       promo poster, user inviter / DM (from ai-agent.js)
-// PLUS: AI Player Management (enable/disable, cards, balances, deposits)
-// PLUS: Phone Number Transfers with 500 Birr limit
-// PLUS: AI Contact Inviter
-// ============================================================
 
 const TelegramBot = require('node-telegram-bot-api');
 const express     = require('express');
@@ -231,10 +224,6 @@ async function getAIPlayers() {
     }
 }
 
-// ------------------------------------------------------------
-// FIX #2: depositToAI — log ADMIN_DB_ID state, use timeout,
-// and treat missing `success` field as success (some APIs omit it).
-// ------------------------------------------------------------
 async function depositToAI(aiUserId, amount) {
     try {
         const adminId = ADMIN_DB_ID || ADMIN_TELEGRAM_ID;
@@ -243,7 +232,6 @@ async function depositToAI(aiUserId, amount) {
             { aiUserId, amount, adminId },
             { headers: { 'x-admin-id': adminId }, timeout: 15000 }
         );
-        // Treat missing `success` as success; only fail if explicitly false
         return res.data?.success !== false;
     } catch (e) {
         console.error('depositToAI:', e.response?.data || e.message);
@@ -298,11 +286,9 @@ async function showAIBalances(chatId, page = 0, messageId = null) {
         return bot.sendMessage(chatId, '❌ No AI players found in the database.');
     }
 
-    // Store players in memory for pagination
     aiBalancesPages[chatId] = players;
     const totalPages = Math.ceil(players.length / 10);
     
-    // Ensure page is within bounds
     if (page < 0) page = 0;
     if (page >= totalPages) page = totalPages - 1;
 
@@ -322,7 +308,6 @@ async function showAIBalances(chatId, page = 0, messageId = null) {
         ]);
     });
 
-    // Pagination buttons
     const navButtons = [];
     if (page > 0) navButtons.push({ text: '⬅️ Prev', callback_data: `ai_balances_${page - 1}` });
     if (page < totalPages - 1) navButtons.push({ text: 'Next ➡️', callback_data: `ai_balances_${page + 1}` });
@@ -344,13 +329,11 @@ async function showAIBalances(chatId, page = 0, messageId = null) {
 }
 
 // ============================================================
-// ADMIN PLAYER LIST (PAGINATED) - UPDATED WITH ERROR HANDLING
+// ADMIN PLAYER LIST (PAGINATED)
 // ============================================================
 async function showAdminPlayers(chatId, page = 0, messageId = null) {
     try {
         const adminId = ADMIN_DB_ID || ADMIN_TELEGRAM_ID;
-        
-        // Add a timeout so the bot doesn't hang forever if Render is asleep
         const response = await axios.get(`${API_URL}/api/admin/players?adminId=${adminId}`, { timeout: 10000 });
         
         const players = response.data;
@@ -368,7 +351,6 @@ async function showAdminPlayers(chatId, page = 0, messageId = null) {
         pagePlayers.forEach((p, i) => {
             const statusIcon = p.status === 'ONLINE' ? '🟢' : '🔴';
             const username = p.username ? ` (@${p.username})` : '';
-            // Ensure first_name is not null
             const safeName = p.first_name || p.name || 'Player';
             msg += `${startIdx + i + 1}. ${statusIcon} <b>${escapeHtml(safeName)}</b>${username}\n   💰 ${formatCurrency(p.balance)}\n`;
         });
@@ -383,15 +365,12 @@ async function showAdminPlayers(chatId, page = 0, messageId = null) {
         const options = { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } };
         
         if (messageId) {
-            // Edit the existing message instead of sending a new one
             await bot.editMessageText(msg, { chat_id: chatId, message_id: messageId, ...options }).catch(() => {});
         } else {
             await bot.sendMessage(chatId, msg, options);
         }
     } catch (e) {
         console.error('showAdminPlayers Error:', e.message);
-        
-        // If it fails, EDIT the message to show the error (prevents spam)
         const errorMsg = `⚠️ <b>Error fetching players.</b>\n\n<i>${escapeHtml(e.message)}</i>\n\nPlease try again in a few seconds. (Render might be waking up)`;
         
         if (messageId) {
@@ -463,7 +442,7 @@ async function notifyAdminAboutDeposit(d) {
         `🆔 <b>Telegram:</b> ${d.userId}\n` +
         `💰 <b>Amount:</b> ${Number(d.amount).toLocaleString()} ETB\n` +
         `🏦 <b>Method:</b> ${escapeHtml(d.method || 'N/A')}\n` +
-        `📝 <b>Ref:</b> ${escapeHtml(d.reference || 'N/A')}\n` +
+        `📝 <b>Transaction ID:</b> ${escapeHtml(d.reference || 'N/A')}\n` +
         `💼 <b>Balance before:</b> ${Number(d.userBalance).toLocaleString()} ETB\n\n` +
         `Please approve or reject:`;
 
@@ -776,9 +755,6 @@ async function ensureAdminUser() {
         console.error('❌ Failed to ensure admin user:', error.message);
     }
 }
-// NOTE: We no longer fire-and-forget ensureAdminUser() here.
-// It is now awaited inside the startup IIFE below so ADMIN_DB_ID
-// is populated before any callback can run. (FIX #2)
 
 // ============================================================
 // EXPRESS SERVER
@@ -818,9 +794,6 @@ bot.deleteWebHook().catch(() => console.log('Webhook deleted (or not set).'));
 // ============================================================
 // PLAYER HELPERS
 // ============================================================
-// ------------------------------------------------------------
-// FIX #3: getOrCreateUser — retry once + log API error body.
-// ------------------------------------------------------------
 async function getOrCreateUser(telegramId, firstName, lastName, username, referralCode, phoneNumber) {
     for (let attempt = 1; attempt <= 2; attempt++) {
         try {
@@ -875,7 +848,6 @@ async function handleStart(msg, match) {
     try {
         const response = await axios.get(`${API_URL}/api/users/${userId}`, { timeout: 15000 });
         if (response.data.user) {
-            // ⭐ Check if they are missing a phone number
             if (!response.data.user.phoneNumber) {
                 await bot.sendMessage(chatId, '⚠️ Your account is missing a phone number. Please share your contact to enable transfers and withdrawals.', {
                     reply_markup: {
@@ -918,10 +890,6 @@ To complete your registration, please share your contact by clicking the button 
     bot._referralMap[userId] = referralId;
 }
 
-// ------------------------------------------------------------
-// FIX #3: handlePlay — only block on a real 404, not on
-// transient Render cold-start errors.
-// ------------------------------------------------------------
 async function handlePlay(msg) {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
@@ -929,8 +897,6 @@ async function handlePlay(msg) {
         const res = await axios.get(`${API_URL}/api/users/${userId}`, { timeout: 15000 });
         if (!res.data?.user) throw { response: { status: 404 } };
     } catch (e) {
-        // Only block if the backend truly says "not found".
-        // Timeouts / 5xx / network errors → let the user try the game.
         if (e.response?.status === 404) {
             await bot.sendMessage(chatId, '❌ Please register first using /start.');
             return;
@@ -948,39 +914,43 @@ async function handlePlay(msg) {
         }
     });
 }
+
 async function handleBalance(msg) {
     const balance = await getUserBalance(msg.from.id);
     await bot.sendMessage(msg.chat.id, `💰 <b>Your Balance</b>\n\n${formatCurrency(balance)}`, { parse_mode: 'HTML' });
 }
+
+// ⭐ UPDATED: Full Deposit Flow
 async function handleDeposit(msg) {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
     await bot.sendMessage(chatId, '🏦 <b>Make a Deposit</b>\n\nPlease enter the amount you wish to deposit (minimum 50 ETB).', { parse_mode: 'HTML' });
-    // FIX #1: use onceText instead of bot.once('text')
+    
     onceText(chatId, userId, async (msg2) => {
         const amount = parseInt(msg2.text);
-        if (isNaN(amount) || amount < 50 || amount > 5000) {
-            await bot.sendMessage(chatId, '❌ Invalid amount. Please enter a number between 50 and 5000.');
+        if (isNaN(amount) || amount < 50 || amount > 100000) {
+            await bot.sendMessage(chatId, '❌ Invalid amount. Please enter a number between 50 and 100,000.');
             return;
         }
         await bot.sendMessage(chatId, '💰 <b>Select payment method:</b>', {
             parse_mode: 'HTML',
             reply_markup: {
                 inline_keyboard: [
-                    [{ text: "🏦 CBE Bank",  callback_data: `deposit_method_bank_${amount}` }],
-                    [{ text: "💳 CBE Birr",  callback_data: `deposit_method_cbe_${amount}` }],
+                    [{ text: "🏦 CBE Bank",  callback_data: `deposit_method_cbe_${amount}` }],
+                    [{ text: "💳 CBE Birr",  callback_data: `deposit_method_cbebirr_${amount}` }],
                     [{ text: "📱 E-BIRR",    callback_data: `deposit_method_ebirr_${amount}` }],
+                    [{ text: "📲 Telebirr",  callback_data: `deposit_method_telebirr_${amount}` }],
                     [{ text: "❌ Cancel",    callback_data: 'cancel' }]
                 ]
             }
         });
     });
 }
+
 async function handleWithdraw(msg) {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
     await bot.sendMessage(chatId, '📤 <b>Withdrawal</b>\n\nPlease enter the amount you wish to withdraw.', { parse_mode: 'HTML' });
-    // FIX #1: use onceText
     onceText(chatId, userId, async (msg2) => {
         const amount = parseInt(msg2.text);
         if (isNaN(amount) || amount <= 0) { await bot.sendMessage(chatId, '❌ Invalid amount.'); return; }
@@ -990,7 +960,6 @@ async function handleWithdraw(msg) {
             return;
         }
         await bot.sendMessage(chatId, '🏦 <b>Please enter your withdrawal address</b> (Bank Account or Phone Number):', { parse_mode: 'HTML' });
-        // FIX #1: use onceText for the second step too
         onceText(chatId, userId, async (msg3) => {
             const address = msg3.text.trim();
             if (!address) return;
@@ -1008,23 +977,17 @@ async function handleWithdraw(msg) {
     });
 }
 
-// ⭐ UPDATED: Accepts Phone OR Telegram ID
 async function handleTransfer(msg) {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
-    
     await bot.sendMessage(chatId, '🔄 <b>Transfer Funds</b>\n\nPlease enter the recipient\'s <b>Phone Number</b> (e.g. 0912345678) OR their <b>Telegram ID</b>.', { parse_mode: 'HTML' });
-    
-    // FIX #1: use onceText
     onceText(chatId, userId, async (msg2) => {
         const input = msg2.text.trim();
         let recipientId;
         let recipientName;
 
-        // If it looks like a phone number (10+ digits), normalize and search by phone
         if (/^[0-9+]{10,13}$/.test(input.replace(/\s/g, ''))) {
             const phone = normalizePhone(input);
-            
             try {
                 const response = await axios.get(`${API_URL}/api/users/by-phone/${phone}`, { timeout: 15000 });
                 recipientId = response.data.user.id;
@@ -1040,7 +1003,6 @@ async function handleTransfer(msg) {
                 return;
             }
         } else {
-            // Otherwise, assume it's a Telegram ID
             try {
                 const response = await axios.get(`${API_URL}/api/users/${input}`, { timeout: 15000 });
                 recipientId = response.data.user.id;
@@ -1051,19 +1013,14 @@ async function handleTransfer(msg) {
             }
         }
 
-        // If registered, ask for amount
         await bot.sendMessage(chatId, `👤 Recipient: <b>${recipientName}</b>\n\n💵 <b>Enter amount to transfer (Max 500 Birr):</b>`, { parse_mode: 'HTML' });
         
-        // FIX #1: use onceText for the amount step
         onceText(chatId, userId, async (msg3) => {
             const amount = parseInt(msg3.text);
-            
             if (isNaN(amount) || amount <= 0) { 
                 await bot.sendMessage(chatId, '❌ Invalid amount.'); 
                 return; 
             }
-            
-            // ⭐ Enforce 500 Birr Max
             if (amount > 500) {
                 await bot.sendMessage(chatId, '❌ Maximum transfer amount is <b>500 Birr</b>.', { parse_mode: 'HTML' });
                 return;
@@ -1101,6 +1058,7 @@ async function handleBonus(msg) {
         }
     });
 }
+
 async function handleHistory(msg) {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
@@ -1119,6 +1077,7 @@ async function handleHistory(msg) {
         await bot.sendMessage(chatId, msgText, { parse_mode: 'HTML' });
     } catch { await bot.sendMessage(chatId, '⚠️ Could not fetch transactions.'); }
 }
+
 async function handleProfile(msg) {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
@@ -1200,7 +1159,6 @@ async function handleHelp(msg) {
     await bot.sendMessage(chatId, helpText, { parse_mode: 'HTML' });
 }
 
-// ⭐ NEW COMMAND: /myphone
 bot.onText(/\/myphone/, async (msg) => {
     const chatId = msg.chat.id;
     await bot.sendMessage(chatId, '📱 <b>Update Phone Number</b>\n\nPlease click the button below to share your phone number. This is required to receive transfers from other players.', {
@@ -1213,7 +1171,6 @@ bot.onText(/\/myphone/, async (msg) => {
     });
 });
 
-// Register player commands
 bot.onText(/\/start(?:\s+ref_(\d+))?/, handleStart);
 bot.onText(/\/play/,     handlePlay);
 bot.onText(/\/balance/,  handleBalance);
@@ -1469,11 +1426,9 @@ async function handleAICommand(msg) {
                 return bot.sendMessage(chatId, '❌ No contacts found or userbot is offline.');
             }
 
-            // Get list of registered Telegram IDs from DB to avoid inviting existing players
             const dbUsers = await pool.query(`SELECT telegram_id FROM users`);
             const registeredIds = new Set(dbUsers.rows.map(r => String(r.telegram_id)));
 
-            // Filter contacts: Must have a name, not be a bot, not be yourself, and not already registered
             const targetContacts = contacts.filter(c => 
                 c.firstName && 
                 !c.bot && 
@@ -1490,28 +1445,22 @@ async function handleAICommand(msg) {
             let sent = 0;
             let failed = 0;
 
-            // Process them one by one
             for (const contact of targetContacts) {
                 try {
-                    // 1. Ask AI to generate a personalized message
                     const sysPrompt = `You are a friendly marketer for an Ethiopian bingo game. Write a very short (max 2 sentences), exciting Amharic message inviting the user to play and win real money. Include the link {LINK}. Use different greetings and emojis each time.`;
                     const usrPrompt = `Write an invitation for ${contact.firstName}.`;
                     
                     let aiMessage = await askAI(sysPrompt, usrPrompt);
                     
-                    // Fallback if AI fails
                     if (!aiMessage) {
                         aiMessage = `ሰላም ${contact.firstName}! 🎉 በM-BINGO ጨዋታ ተቀላቅለው እውነተኛ ገንዘብ ያሸንፉ! 👉 https://t.me/M_bingo_bot?start=ref_${ADMIN_TELEGRAM_ID}`;
                     } else {
-                        // Replace placeholder with actual link
                         aiMessage = aiMessage.replace(/{LINK}/g, `https://t.me/M_bingo_bot?start=ref_${ADMIN_TELEGRAM_ID}`);
-                        // Ensure link exists
                         if (!aiMessage.includes('https://t.me/')) {
                             aiMessage += `\n👉 https://t.me/M_bingo_bot?start=ref_${ADMIN_TELEGRAM_ID}`;
                         }
                     }
 
-                    // 2. Send the message using the User Client
                     const ok = await inviter.sendDM(contact.id, aiMessage);
                     if (ok) {
                         sent++;
@@ -1520,7 +1469,6 @@ async function handleAICommand(msg) {
                         failed++;
                     }
 
-                    // 3. Wait 45 seconds to avoid Telegram Spam Limits (PEER_FLOOD)
                     await new Promise(r => setTimeout(r, 45000));
 
                 } catch (e) {
@@ -1545,23 +1493,17 @@ bot.onText(/^\/ai_/, handleAICommand);
 
 // ============================================================
 // AI SETTINGS TEXT INPUT HANDLER
-// (handles admin typing numbers for cards/max per room)
 // ============================================================
 bot.on('text', async (msg) => {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
     const text = (msg.text || '').trim();
 
-    // Only process if the user is the admin and is in a state
     if (String(userId) !== String(ADMIN_TELEGRAM_ID)) return;
     if (!adminStates[chatId]) return;
-
-    // FIX #1: Don't steal messages from an active onceText flow
     if (pendingFlows.has(userId)) return;
 
-    // Ignore commands (let other handlers process them)
     if (text.startsWith('/')) {
-        // Allow /cancel to reset
         if (text === '/cancel') {
             delete adminStates[chatId];
             await bot.sendMessage(chatId, '❌ Cancelled.');
@@ -1604,11 +1546,9 @@ bot.on('text', async (msg) => {
         return;
     }
 
-    // Unknown state — clear it
     delete adminStates[chatId];
 });
 
-// Accept photo/video as broadcast content when the admin is composing a campaign.
 async function handleBroadcastMedia(msg) {
     if (String(msg.from?.id) !== String(ADMIN_TELEGRAM_ID)) return;
     const state = adminStates[msg.chat.id];
@@ -1636,22 +1576,17 @@ bot.on('contact', async (msg) => {
     }
 
     const referralId = bot._referralMap ? bot._referralMap[userId] : null;
-    
-    // ⭐ Normalize the phone number
     const formattedPhone = normalizePhone(contact.phone_number);
 
     try {
-        // ⭐ Check if they are already registered
         let isAlreadyRegistered = false;
         try {
             const res = await axios.get(`${API_URL}/api/users/${userId}`, { timeout: 15000 });
             if (res.data.user) isAlreadyRegistered = true;
         } catch (e) {}
 
-        // ⭐ This will UPDATE their phone number if they are already registered
         const user = await getOrCreateUser(userId, firstName, lastName, username, referralId, formattedPhone);
 
-        // FIX #3: explicit failure message if registration actually failed
         if (!user) {
             await bot.sendMessage(chatId,
                 '⚠️ <b>Registration failed</b> — the server may still be waking up.\n\nPlease tap the “📱 Share Contact” button again in ~10 seconds.',
@@ -1660,11 +1595,9 @@ bot.on('contact', async (msg) => {
         }
 
         if (isAlreadyRegistered) {
-            // They just updated their phone number
             await bot.sendMessage(chatId, '✅ <b>Phone number updated successfully!</b>\n\nYou can now use transfers and withdrawals.', { parse_mode: 'HTML', reply_markup: { remove_keyboard: true } });
             await bot.sendMessage(chatId, '🎯 <b>Welcome back!</b>', { parse_mode: 'HTML', ...mainMenu(userId) });
         } else {
-            // New user registration
             if (referralId) {
                 try {
                     await axios.post(`${API_URL}/api/referral/process`, { referrerId: referralId, newUserId: userId }, { timeout: 15000 });
@@ -1732,7 +1665,6 @@ bot.on('callback_query', async (call) => {
         return;
     }
     
-    // ⭐ AI Balances pagination
     if (data === 'ai_balances' || data.startsWith('ai_balances_')) {
         if (String(userId) !== String(ADMIN_TELEGRAM_ID)) return;
         const page = parseInt(data.split('_')[2] || '0');
@@ -1742,7 +1674,6 @@ bot.on('callback_query', async (call) => {
 
     if (data.startsWith('ai_dep_')) {
         if (String(userId) !== String(ADMIN_TELEGRAM_ID)) return;
-        // FIX #2: if ADMIN_DB_ID isn't ready yet, give it a moment
         if (!ADMIN_DB_ID) {
             await bot.answerCallbackQuery(call.id, { text: '⏳ Admin not ready, retrying…' });
             await new Promise(r => setTimeout(r, 1500));
@@ -1761,26 +1692,85 @@ bot.on('callback_query', async (call) => {
         } else {
             await bot.answerCallbackQuery(call.id, { text: `❌ Failed` });
         }
-        // Refresh the current page
         await showAIBalances(chatId, currentPage, call.message.message_id);
         return;
     }
 
-    // ADMIN PLAYER PAGINATION
     if (data.startsWith('admin_players_')) { const page = parseInt(data.split('_')[2] || '0'); return showAdminPlayers(chatId, page, call.message.message_id); }
 
     // ============================================================
     // PLAYER / OTHER CALLBACKS
     // ============================================================
+    
+    // ⭐ NEW: Deposit Method Selection Flow
     if (data.startsWith('deposit_method_')) {
         const parts = data.split('_');
         const method = parts[2];
         const amount = parts[3];
-        const gameUrl = `${GAME_URL}?mode=deposit&method=${method}&amount=${amount}&userId=${userId}`;
-        await bot.sendMessage(chatId, `✅ You selected <b>${method.toUpperCase()}</b> for ${amount} Birr.\n\nClick below to complete your deposit.`, {
-            parse_mode: 'HTML',
-            reply_markup: { inline_keyboard: [[{ text: "💰 Open Deposit Page", web_app: { url: gameUrl } }]] }
+        
+        let accountInfo = '';
+        let buttonCopy = '';
+        
+        if (method === 'cbe') {
+            accountInfo = `<b>Bank:</b> CBE (Commercial Bank of Ethiopia)\n<b>Account:</b> <code>1000070045207</code>\n<b>Name:</b> Frezer Abiy`;
+            buttonCopy = '1000070045207';
+        } else if (method === 'cbebirr') {
+            accountInfo = `<b>Type:</b> CBE Birr\n<b>Phone:</b> <code>0913843534</code>\n<b>Name:</b> Frezer Abiy`;
+            buttonCopy = '0913843534';
+        } else if (method === 'ebirr') {
+            accountInfo = `<b>Type:</b> E-BIRR\n<b>Phone:</b> <code>0913843534</code>\n<b>Name:</b> Frezer Abiy`;
+            buttonCopy = '0913843534';
+        } else if (method === 'telebirr') {
+            accountInfo = `<b>Type:</b> Telebirr\n<b>Phone:</b> <code>0999927045</code>\n<b>Name:</b> Frezer Abiy`;
+            buttonCopy = '0999927045';
+        }
+
+        await bot.editMessageText(
+            `🏦 <b>Deposit via ${method.toUpperCase()}</b>\n\nPlease transfer <b>${amount} ETB</b> to:\n\n${accountInfo}\n\nAfter transferring, please paste your <b>Transaction ID</b> below:`,
+            {
+                chat_id: chatId,
+                message_id: call.message.message_id,
+                parse_mode: 'HTML',
+                reply_markup: {
+                    inline_keyboard: [
+                        [{ text: "📋 Copy Account Number", callback_data: `copy_acc_${buttonCopy}` }],
+                        [{ text: "❌ Cancel", callback_data: 'cancel' }]
+                    ]
+                }
+            }
+        );
+        
+        // Listen for the Transaction ID
+        onceText(chatId, userId, async (msgId) => {
+            const txId = msgId.text.trim();
+            if (txId.length < 3) {
+                await bot.sendMessage(chatId, '❌ Invalid Transaction ID. Please try again.');
+                return;
+            }
+
+            try {
+                // Send request to backend to create PENDING deposit
+                await axios.post(`${API_URL}/api/deposit/request`, {
+                    userId: userId,
+                    amount: amount,
+                    method: method,
+                    phone: txId // Sending TX ID in the phone/reference field
+                }, { timeout: 15000 });
+
+                await bot.sendMessage(chatId, `✅ <b>Deposit Request Received!</b>\n\nWe are verifying your transaction.\n\n⏳ <b>Please wait until your deposit is approved.</b>`, { parse_mode: 'HTML' });
+                
+                // The Notification Poller will handle the Admin approval notification automatically
+            } catch (err) {
+                console.error('Deposit Request Error:', err.response?.data || err.message);
+                await bot.sendMessage(chatId, '⚠️ Error creating deposit request. Please try again later.');
+            }
         });
+        return;
+    }
+
+    if (data.startsWith('copy_acc_')) {
+        const acc = data.split('_')[2];
+        await bot.answerCallbackQuery(call.id, { text: `Copied: ${acc}`, show_alert: true });
         return;
     }
 
@@ -1799,7 +1789,6 @@ bot.on('callback_query', async (call) => {
         return;
     }
 
-    // Admin deposit / withdrawal approvals
     if (data.startsWith('deposit_approve_')) {
         if (userId.toString() !== ADMIN_TELEGRAM_ID) { await bot.sendMessage(chatId, '⛔ Unauthorized.'); return; }
         const depositId = data.split('_')[2];
@@ -2033,8 +2022,8 @@ setInterval(async () => {
         );
         for (const d of deposits.rows) {
             const msg = d.status === 'APPROVED'
-                ? `💰 <b>Deposit Successful!</b> ${formatCurrency(d.amount)} has been added to your balance.`
-                : `❌ <b>Deposit Rejected.</b> Please try again or contact support.`;
+                ? `✅ <b>Deposit Approved!</b>\n\nYour deposit of ${formatCurrency(d.amount)} has been added to your balance.`
+                : `❌ <b>Deposit Rejected.</b>\n\nYour deposit request was rejected. Please try again or contact support.`;
             try { await bot.sendMessage(d.telegram_id, msg, { parse_mode: 'HTML' }); }
             catch (e) { console.error('Deposit notify:', e.message); }
             await pool.query('UPDATE deposits SET notified = TRUE WHERE id = $1', [d.id]);
@@ -2047,8 +2036,8 @@ setInterval(async () => {
         );
         for (const w of withdrawals.rows) {
             const msg = w.status === 'APPROVED'
-                ? `🏦 <b>Withdrawal Successful!</b> ${formatCurrency(w.amount)} is on its way.`
-                : `❌ <b>Withdrawal Rejected.</b> Please try again.`;
+                ? `🏦 <b>Withdrawal Successful!</b>\n\nYour withdrawal of ${formatCurrency(w.amount)} is on its way.`
+                : `❌ <b>Withdrawal Rejected.</b>\n\nYour withdrawal request was rejected. Please try again.`;
             try { await bot.sendMessage(w.telegram_id, msg, { parse_mode: 'HTML' }); }
             catch (e) { console.error('Withdrawal notify:', e.message); }
             await pool.query('UPDATE withdrawals SET notified = TRUE WHERE id = $1', [w.id]);
@@ -2098,7 +2087,6 @@ function startCronJobs() {
 // STARTUP
 // ============================================================
 (async () => {
-    // FIX #2: await admin user BEFORE any callbacks can fire
     await ensureAdminUser();
     await initSettingsTable();
     await keepAlive();
