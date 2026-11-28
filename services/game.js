@@ -23,14 +23,19 @@ let broadcastToRoom = () => {};
  * Returns the room row.
  */
 async function findOrCreateRoom(client, userId, stake) {
+    // ⭐ BLOCK if a game is playing
+    const playing = await client.query(
+        `SELECT id FROM rooms WHERE state = 'PLAYING' LIMIT 1`
+    );
+    if (playing.rows.length > 0) {
+        throw new Error('⏳ A game is currently in progress. Please wait.');
+    }
+
     const existing = await client.query(
-        `SELECT * FROM rooms
-         WHERE stake = $1 AND state IN ('WAITING','SELECTING')
-         ORDER BY created_at ASC
-         LIMIT 1
-         FOR UPDATE`,
+        `SELECT * FROM rooms WHERE stake = $1 AND state = 'SELECTING' ORDER BY created_at ASC LIMIT 1 FOR UPDATE`,
         [stake]
     );
+    // ... rest of the function
     if (existing.rows.length) return existing.rows[0];
 
     const created = await client.query(
