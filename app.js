@@ -1482,6 +1482,45 @@ function logAutoLoop(roomId, msg) {
   console.log(`[auto-loop] room=${roomId} ${msg}`);
 }
 
+// ============================================================
+// 🧹 JANITOR SWEEPER: Enforce ONLY ONE active room
+// ============================================================
+setInterval(async () => {
+  try {
+    // 1. Find ALL rooms that are not ENDED, ordered by newest
+    const activeRooms = await pool.query(
+      `SELECT id, state, started_at, created_at FROM rooms WHERE state IN ('SELECTING', 'PLAYING') ORDER BY created_at DESC`
+    );
+
+    if (activeRooms.rows.length > 1) {
+      console.log(`🧹 [Janitor] Found ${activeRooms.rows.length} active rooms. Cleaning up extras...`);
+      
+      // Keep the newest one, end the rest
+      const roomsToEnd = activeRooms.rows.slice(1);
+      for (const room of roomsToEnd) {
+        console.log(`🧹 [Janitor] Ending duplicate room ${room.id} (state: ${room.state})`);
+        await pool.query(`UPDATE rooms SET state = 'ENDED', status = 'ENDED', ended_at = CURRENT_TIMESTAMP WHERE id = $1`, [room.id]);
+        await pool.query(`DELETE FROM room_players WHERE room_id = $1`, [room.id]);
+      }
+    }
+
+    // 2. Check for stuck PLAYING games (playing for > 10 minutes)
+    const stuckGames = await pool.query(
+      `SELECT id FROM rooms WHERE state = 'PLAYING' AND started_at < NOW() - INTERVAL '10 minutes'`
+    );
+    
+    for (const game of stuckGames.rows) {
+      console.log(`🧹 [Janitor] Found STUCK game ${game.id}. Forcing reset...`);
+      stopNumberCaller(game.id);
+      await pool.query(`UPDATE rooms SET state = 'ENDED', status = 'ENDED', ended_at = CURRENT_TIMESTAMP WHERE id = $1`, [game.id]);
+      await pool.query(`DELETE FROM room_players WHERE room_id = $1`, [game.id]);
+    }
+
+  } catch (e) {
+    console.error('🧹 [Janitor] Error:', e.message);
+  }
+}, 10000); // Runs every 10 seconds
+
 setInterval(async () => {
   try {
     const aiSettings = await getAISettings();
@@ -1664,15 +1703,35 @@ wss.on('connection', (ws) => {
           try {
             await client.query('BEGIN');
 
-            // ⭐ STRICT LOCK: Check if ANY game is currently PLAYING
+            // ⭐ CHECK IF A GAME IS PLAYING (SPECTATOR MODE)
             const playingRoom = await client.query(
               `SELECT id, called_numbers FROM rooms WHERE state = 'PLAYING' LIMIT 1`
             );
 
             if (playingRoom.rows.length > 0) {
               await client.query('ROLLBACK');
-              // Send the message to the frontend and tell them the game state so they can watch numbers
-              return sendError(ws, '⏳ A game is currently in progress. Please wait until this game ends.');
+              
+              // ⭐ FIX: Instead of just an error, send them the live game state to watch
+              const spectateRoom = playingRoom.rows[0];
+              ws.userId = String(user.id);
+              ws.roomId = spectateRoom.id;
+              clients.set(ws.userId, ws);
+              
+              const calledNumbers = Array.isArray(spectateRoom.called_numbers) ? spectateRoom.called_numbers : [];
+              const cards = await getGameCards(spectateRoom.id, calledNumbers);
+              
+              send(ws, 'gameStart', {
+                roomId: spectateRoom.id, 
+                gameNumber: 0, // they don't need this
+                stake: stake,
+                totalCards: cards.length, 
+                prizePool: 0, // they are just watching
+                calledNumbers, 
+                calledCount: calledNumbers.length, 
+                cards,
+              });
+              
+              return sendError(ws, '⏳ A game is currently in progress. You are now watching the live game.');
             }
 
             // If no game is playing, find the SELECTING room
