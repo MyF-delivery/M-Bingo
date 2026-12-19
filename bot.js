@@ -18,8 +18,8 @@ require('dotenv').config();
 const BOT_TOKEN = process.env.BOT_TOKEN;
 if (!BOT_TOKEN) { console.error('❌ BOT_TOKEN is required!'); process.exit(1); }
 
-const API_URL            = process.env.API_URL            || 'https://m-bingo-backend-hsws.onrender.com';
-const SELF_URL           = process.env.SELF_URL           || 'https://m-bingo-bot-dtm0.onrender.com';
+const API_URL            = process.env.API_URL            || 'https://m-bingo-backend-f6c6.onrender.com';
+const SELF_URL           = process.env.SELF_URL           || 'https://m-bingo-bot-71u0.onrender.com';
 const GAME_URL           = process.env.GAME_URL           || 'https://myf-delivery.github.io/M-Bingo/';
 const ADMIN_TELEGRAM_ID  = process.env.ADMIN_TELEGRAM_ID  || '555508978';
 const ADMIN_USERNAME     = process.env.ADMIN_USERNAME     || 'admin';
