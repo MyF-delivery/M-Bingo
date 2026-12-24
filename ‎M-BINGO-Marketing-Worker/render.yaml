@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: m-bingo-marketing-agent
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: PGSSL
+        value: "true"
+      - key: MARKETING_ENABLED
+        value: "false"
+      - key: MARKETING_TIMEZONE
+        value: Africa/Addis_Ababa
+      - key: MARKETING_SCHEDULE
+        value: "0 9,15,21 * * *"
+      - key: GLOBAL_DAILY_LIMIT
+        value: "20"
+      - key: DESTINATION_COOLDOWN_HOURS
+        value: "6"
+      - key: DATABASE_URL
+        sync: false
+      - key: TELEGRAM_API_ID
+        sync: false
+      - key: TELEGRAM_API_HASH
+        sync: false
+      - key: TELEGRAM_SESSION
+        sync: false
