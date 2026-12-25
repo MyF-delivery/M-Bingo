@@ -4,6 +4,9 @@
   "private": true,
   "description": "Separate, permission-aware Telegram group/channel marketing worker for M-BINGO",
   "main": "src/worker.js",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node src/worker.js",
     "discover": "node src/cli.js discover",
