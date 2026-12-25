@@ -18,6 +18,8 @@ services:
         value: "20"
       - key: DESTINATION_COOLDOWN_HOURS
         value: "6"
+      - key: MARKETING_DISCOVER_ON_START
+        value: "false"
       - key: DATABASE_URL
         sync: false
       - key: TELEGRAM_API_ID
