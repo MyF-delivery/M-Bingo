@@ -5,10 +5,20 @@ const { getCampaign } = require('./campaigns');
 async function countToday() {
   const result = await pool.query(
     `SELECT COUNT(*)::int AS n FROM marketing_posts
-     WHERE status='sent' AND created_at >= date_trunc('day', NOW() AT TIME ZONE $1) AT TIME ZONE $1`,
+     WHERE status='sent'
+       AND created_at >= date_trunc('day', NOW() AT TIME ZONE $1) AT TIME ZONE $1`,
     [config.timezone]
   );
   return result.rows[0].n;
+}
+
+async function resolvePeer(client, peerId) {
+  // Accepts "@username", "-100...", or legacy numeric. GramJS prefers a resolved InputPeer.
+  try {
+    return await client.getInputEntity(peerId);
+  } catch (_) {
+    return peerId;
+  }
 }
 
 async function publishApproved(client) {
@@ -32,6 +42,7 @@ async function publishApproved(client) {
   );
 
   let sent = 0;
+
   for (const destination of destinations.rows) {
     if (today + sent >= config.globalDailyLimit) break;
 
@@ -41,17 +52,22 @@ async function publishApproved(client) {
        ORDER BY created_at DESC LIMIT 1`,
       [destination.id]
     );
+
     const campaign = getCampaign(prior.rows[0]?.content_hash || null);
 
     try {
-      // Telegram itself enforces account posting rights. Errors are logged and never retried in a loop.
-      await client.sendMessage(destination.telegram_peer_id, { message: campaign.content });
+      const peer = await resolvePeer(client, destination.telegram_peer_id);
+      await client.sendMessage(peer, { message: campaign.content });
+
       await pool.query(
         `INSERT INTO marketing_posts(destination_id,telegram_peer_id,content,content_hash,status)
          VALUES($1,$2,$3,$4,'sent')`,
         [destination.id, destination.telegram_peer_id, campaign.content, campaign.hash]
       );
-      await pool.query('UPDATE marketing_destinations SET last_posted_at=NOW() WHERE id=$1', [destination.id]);
+      await pool.query(
+        'UPDATE marketing_destinations SET last_posted_at=NOW() WHERE id=$1',
+        [destination.id]
+      );
       sent++;
       console.log(`[publisher] Sent to approved destination ${destination.id} (${destination.title})`);
     } catch (error) {
@@ -64,6 +80,7 @@ async function publishApproved(client) {
       console.error(`[publisher] Failed destination ${destination.id}: ${message}`);
     }
   }
+
   console.log(`[publisher] Completed run. Sent ${sent}.`);
 }
 
