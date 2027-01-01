@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M-BINGO Payment Monitor</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#182033;background:#f3f5fa}
+*{box-sizing:border-box}body{margin:0;padding:18px}.wrap{max-width:1120px;margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
+h1{font-size:23px;margin:0}p{color:#637087;margin:5px 0}
+.panel{background:white;border:1px solid #e2e7f0;border-radius:14px;padding:16px;margin:14px 0;box-shadow:0 3px 14px #16213b0a}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+label{display:block;font-size:13px;font-weight:650;margin:8px 0 5px}
+input,select,textarea,button{font:inherit}input,select,textarea{width:100%;padding:10px;border:1px solid #cfd7e5;border-radius:8px;background:#fff}
+textarea{min-height:60px;resize:vertical}button{border:0;border-radius:8px;padding:10px 14px;background:#243d87;color:white;font-weight:650;cursor:pointer}
+button.secondary{background:#e8edf8;color:#26365f}button.danger{background:#a92d39}button:disabled{opacity:.5;cursor:wait}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.muted{color:#6b7890;font-size:13px}.status{padding:10px;border-radius:8px;margin:10px 0;background:#edf3ff;color:#29406d}
+.error{background:#fff0f0;color:#8d202b}.ok{background:#eaf8ef;color:#17613a}
+.tablewrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:760px;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e8ecf3;vertical-align:top}th{color:#56627a;background:#f8f9fc}
+.small{font-size:12px;color:#69758b}.pill{display:inline-block;padding:3px 8px;border-radius:20px;background:#eef1f6;font-size:11px;font-weight:700}
+#app{display:none}.topstats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.stat{background:#f7f9fd;border-radius:10px;padding:12px}.stat b{display:block;font-size:22px}
+@media(max-width:680px){body{padding:10px}.grid{grid-template-columns:1fr}.topstats{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><div><h1>🎯 M-BINGO Payment Monitor</h1><p>Manual-first payment verification · ETB</p></div><button id="logout" class="secondary" style="display:none">Log out</button></header>
+<div id="message" class="status" style="display:none"></div>
+<section id="login" class="panel">
+<h2>Administrator sign in</h2>
+<p class="muted">Use your existing M-BINGO administrator username and password. Login token stays in this browser tab only.</p>
+<form id="loginForm">
+<label>Admin username</label><input id="username" autocomplete="username" required>
+<label>Password</label><input id="password" type="password" autocomplete="current-password" required>
+<div class="actions"><button type="submit">Sign in</button></div>
+</form>
+</section>
+<main id="app">
+<section class="panel">
+<div class="topstats">
+<div class="stat"><span class="muted">Pending deposits</span><b id="pendingCount">0</b></div>
+<div class="stat"><span class="muted">Unmatched transactions</span><b id="unmatchedCount">0</b></div>
+<div class="stat"><span class="muted">Verified transactions</span><b id="verifiedCount">0</b></div>
+</div>
+</section>
+<section class="panel">
+<h2>Record a received payment</h2>
+<p class="muted">First confirm the transfer inside the official bank or wallet app. Never record an SMS or screenshot as verified evidence by itself.</p>
+<form id="recordForm">
+<div class="grid">
+<div><label>Payment provider</label><select id="provider" required>
+<option value="CBE">Commercial Bank of Ethiopia</option><option value="CBE_BIRR">CBE Birr</option><option value="EBIRR">eBirr</option><option value="TELEBIRR">Telebirr</option>
+</select></div>
+<div><label>Received amount (ETB)</label><input id="amount" type="number" min="0.01" step="0.01" required></div>
+<div><label>Provider transaction/reference ID</label><input id="transactionId" maxlength="120" required></div>
+<div><label>Transaction date/time (optional)</label><input id="transactionTime" type="datetime-local"></div>
+<div><label>Sender phone (optional)</label><input id="senderPhone" maxlength="40"></div>
+<div><label>Receiving phone/account label (optional)</label><input id="receiverPhone" maxlength="40"></div>
+</div>
+<label>Admin note (optional)</label><textarea id="note" maxlength="500" placeholder="Where and how you confirmed this transfer"></textarea>
+<div class="actions"><button type="submit">Record transaction</button><button type="button" id="refresh" class="secondary">Refresh records</button></div>
+</form>
+</section>
+<section class="panel">
+<h2>Pending player deposits</h2><div class="tablewrap"><table><thead><tr><th>Player</th><th>Amount</th><th>Method</th><th>Payer phone</th><th>Requested</th><th>Deposit ID</th></tr></thead><tbody id="depositsBody"></tbody></table></div>
+</section>
+<section class="panel">
+<h2>Incoming transaction inbox</h2><div class="tablewrap"><table><thead><tr><th>Provider / reference</th><th>Amount</th><th>Sender / receiver</th><th>Status</th><th>Match pending deposit</th><th>Action</th></tr></thead><tbody id="transactionsBody"></tbody></table></div>
+</section>
+</main>
+</div>
+<script>
+(() => {
+let token = '';
+let deposits = [];
+let transactions = [];
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function message(text, bad=false){$('message').textContent=text;$('message').className='status '+(bad?'error':'ok');$('message').style.display='block'}
+async function api(path, options={}) {
+  const response=await fetch(path,{...options,headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,...(options.headers||{})}});
+  const data=await response.json().catch(()=>({error:'Invalid server response'}));
+  if(!response.ok) throw new Error(data.error||data.message||('HTTP '+response.status));
+  return data;
+}
+function showApp(){ $('login').style.display='none';$('app').style.display='block';$('logout').style.display='inline-block'; }
+function date(v){if(!v)return '—';const d=new Date(v);return Number.isNaN(d.getTime())?'—':d.toLocaleString()}
+async function refresh(){
+ const [d,t]=await Promise.all([api('/api/admin/payment-deposits'),api('/api/admin/payment-transactions?status=ALL')]);
+ deposits=d.deposits||[];transactions=t.transactions||[];
+ $('pendingCount').textContent=deposits.length;
+ $('unmatchedCount').textContent=transactions.filter(x=>x.status==='UNMATCHED').length;
+ $('verifiedCount').textContent=transactions.filter(x=>x.status==='VERIFIED').length;
+ $('depositsBody').innerHTML=deposits.map(x=>`<tr><td>${esc(x.player_name)}<div class="small">Telegram: ${esc(x.player_telegram_id)}</div></td><td><b>${esc(x.amount)} ETB</b></td><td>${esc(x.method)}</td><td>${esc(x.payer_phone||'—')}</td><td>${esc(date(x.created_at))}</td><td class="small">${esc(x.id)}</td></tr>`).join('')||'<tr><td colspan="6">No pending deposits.</td></tr>';
+ $('transactionsBody').innerHTML=transactions.map(x=>{
+   const opts=deposits.map(d=>`<option value="${esc(d.id)}">${esc(d.player_name)} · ${esc(d.amount)} ETB · ${esc(d.method)} · ${esc(d.id.slice(0,8))}</option>`).join('');
+   const actions=x.status==='UNMATCHED'?`<select id="dep-${esc(x.id)}"><option value="">Choose matching deposit</option>${opts}</select><div class="actions"><button data-verify="${esc(x.id)}">Verify & credit</button><button class="danger" data-reject="${esc(x.id)}">Reject</button></div>`:`<span class="pill">${esc(x.status)}</span>`;
+   return `<tr><td><b>${esc(x.provider)}</b><div class="small">${esc(x.transaction_id)}</div><div class="small">${esc(date(x.transaction_time))}</div></td><td><b>${esc(x.amount)} ETB</b></td><td>${esc(x.sender_phone||'—')}<div class="small">To: ${esc(x.receiver_phone||'—')}</div></td><td><span class="pill">${esc(x.status)}</span></td><td>${esc(x.player_name||'—')}<div class="small">${esc(x.deposit_id||'')}</div></td><td>${actions}</td></tr>`;
+ }).join('')||'<tr><td colspan="6">No transactions recorded.</td></tr>';
+}
+$('loginForm').addEventListener('submit',async e=>{
+ e.preventDefault();
+ try{
+  const r=await fetch('/api/admin/payment-auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('username').value,password:$('password').value})});
+  const data=await r.json();if(!r.ok)throw new Error(data.message||'Login failed');
+  token=data.token;showApp();await refresh();message('Signed in. Review each transfer against the official provider transaction history.');
+ }catch(err){message(err.message,true)}
+});
+$('recordForm').addEventListener('submit',async e=>{
+ e.preventDefault();
+ try{
+  const dt=$('transactionTime').value;
+  const body={provider:$('provider').value,amount:$('amount').value,transactionId:$('transactionId').value.trim(),transactionTime:dt?new Date(dt).toISOString():null,senderPhone:$('senderPhone').value.trim(),receiverPhone:$('receiverPhone').value.trim(),note:$('note').value.trim()};
+  await api('/api/admin/payment-transactions',{method:'POST',body:JSON.stringify(body)});
+  $('recordForm').reset();message('Transaction recorded as UNMATCHED. Match it to a pending deposit after checking the amount and provider.');await refresh();
+ }catch(err){message(err.message,true)}
+});
+$('transactionsBody').addEventListener('click',async e=>{
+ const verify=e.target.closest('[data-verify]');const reject=e.target.closest('[data-reject]');
+ try{
+  if(verify){
+   const id=verify.dataset.verify;const depositId=$('dep-'+id)?.value;
+   if(!depositId){message('Choose a pending deposit first.',true);return}
+   if(!confirm('Confirm that this transfer is visible in the official provider history and matches the selected deposit? The player wallet will be credited.'))return;
+   await api('/api/admin/payment-transactions/'+id+'/verify',{method:'POST',body:JSON.stringify({depositId})});
+   message('Payment verified and player wallet credited.');await refresh();
+  }else if(reject){
+   const reason=prompt('Reason for rejection:');if(reason===null)return;
+   await api('/api/admin/payment-transactions/'+reject.dataset.reject+'/reject',{method:'POST',body:JSON.stringify({reason})});
+   message('Transaction rejected.');await refresh();
+  }
+ }catch(err){message(err.message,true)}
+});
+$('refresh').addEventListener('click',()=>refresh().then(()=>message('Records refreshed.')).catch(e=>message(e.message,true)));
+$('logout').addEventListener('click',()=>{token='';deposits=[];transactions=[];$('app').style.display='none';$('login').style.display='block';$('logout').style.display='none';$('password').value='';message('Signed out.')});
+})();
+</script>
+</body></html>
